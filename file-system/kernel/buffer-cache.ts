@@ -23,6 +23,8 @@ export type BufferHeader = BufferLinks & {
   // device noは一旦無視
   blockNo: number;
   state: BufferStatus;
+  // この blockNo の内容が data に入っている
+  isValid: boolean;
   isDirty?: boolean;
   data?: string;
 };
@@ -117,6 +119,7 @@ export class FreeList extends BufferList {
       kind: 'buffer',
       blockNo: -1,
       state: BufferStatus.Free,
+      isValid: false,
       prevFree: prev,
       nextFree: next,
     } as BufferHeader;
@@ -227,6 +230,8 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
   // hashに配置
   const oldHashList = getHashList(freeBuf.blockNo);
   oldHashList?.remove(freeBuf);
+  freeBuf.isValid = false;
+  delete freeBuf.data;
   freeBuf.blockNo = blockNo;
   freeBuf.state = BufferStatus.Busy;
   hashList.put(freeBuf);
@@ -246,8 +251,20 @@ export async function brelse(buf: BufferHeader) {
   buf.state = BufferStatus.Free;
 }
 
-export async function bread(blockNo: number): Promise<string> {
-  // TODO: implementation
-  const contents = await read(blockNo);
-  return contents;
+export async function bread(blockNo: number): Promise<BufferHeader> {
+  const block = await getblk(blockNo);
+
+  if (block.isValid) {
+    assert.notEqual(block.data, undefined);
+    return block;
+  }
+
+  try {
+    block.data = await read(blockNo);
+    block.isValid = true;
+    return block;
+  } catch (error) {
+    await brelse(block);
+    throw error;
+  }
 }
