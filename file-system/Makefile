@@ -15,5 +15,17 @@ zip:
 	git archive --format=zip --output ./fs.zip HEAD
 	mv fs.zip ~/Downloads
 
-test:
-	npm run test
+coverage:
+	mkdir "$@"
+test: coverage
+	node --import tsx --test \
+	--experimental-test-coverage \
+	--test-coverage-include='kernel/**' \
+	--test-reporter=spec --test-reporter-destination=stdout \
+	--test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
+	'tests/**/*.test.ts'
+	genhtml --ignore-errors inconsistent,format,corrupt,empty,mismatch --keep-going \
+	coverage/lcov.info --output-directory coverage/html
+
+clean:
+	rm -rf coverage
