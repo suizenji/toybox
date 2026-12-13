@@ -29,3 +29,6 @@ test: coverage
 
 clean:
 	rm -rf coverage
+
+open:
+	open coverage/html/index.html
