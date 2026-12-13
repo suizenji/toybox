@@ -268,3 +268,7 @@ export async function bread(blockNo: number): Promise<BufferHeader> {
     throw error;
   }
 }
+
+export async function bwrite() {
+  // TODO: impl
+}
