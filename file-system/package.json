@@ -7,7 +7,7 @@
     "start": "node ./dist",
     "dev": "NODE_ENV=development npx nodemon --watch . --ext ts --exec 'npx tsc --noEmit && npx tsx ./index.ts'",
     "test": "node --import tsx --test 'tests/**/*.test.ts'",
-    "prepare": "husky"
+    "prepare": "cd .. && husky file-system/.husky"
   },
   "keywords": [],
   "author": "",

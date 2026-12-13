@@ -1,1 +1,2 @@
+cd file-system
 npx lint-staged
