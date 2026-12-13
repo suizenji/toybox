@@ -38,26 +38,6 @@ export class BufferList {
     this.sentinel = sentinel;
     this.count = 0;
   }
-
-  dump() {
-    const bufList: any = [];
-    let current = this.sentinel;
-
-    do {
-      bufList.push({
-        id: current.id,
-        blockNo: current.blockNo,
-        state: current.state,
-        prevCache: current.prevCache.id,
-        nextCache: current.nextCache.id,
-        prevHash: current.prevHash.id,
-        nextHash: current.nextHash.id,
-      });
-      current = current.nextCache;
-    } while (current !== this.sentinel);
-
-    console.log('count, bufs', this.count, bufList);
-  }
 }
 
 export class FreeList extends BufferList {
@@ -177,15 +157,21 @@ export class HashList extends BufferList {
 
 export const FREE_LIST_SIZE = 8;
 export const freeList = new FreeList(FREE_LIST_SIZE);
+export const f = freeList;
 
 export const HASH_LIST_SIZE = 4;
 export const hashLists: HashList[] = Array.from(
   { length: HASH_LIST_SIZE },
   () => new HashList(),
 );
+export const h = hashLists;
+
+export function getHashList(blockNo: number): HashList | null {
+  return hashLists[blockNo % HASH_LIST_SIZE] ?? null;
+}
 
 export async function getblk(blockNo: number): Promise<BufferCache> {
-  const hashList = hashLists[blockNo % HASH_LIST_SIZE];
+  const hashList = getHashList(blockNo);
   assert.ok(hashList);
   const hashedBuf = hashList.find(blockNo);
 
@@ -222,10 +208,11 @@ export async function getblk(blockNo: number): Promise<BufferCache> {
     return flushed.then(() => getblk(blockNo));
   }
 
-  // TODO: hashのorphan削除
-
+  // hashに配置
+  const oldHashList = getHashList(freeBuf.blockNo);
+  oldHashList?.remove(freeBuf);
   freeBuf.blockNo = blockNo;
-  freeList.put(freeBuf);
+  hashList.put(freeBuf);
 
   return freeBuf;
 }
@@ -244,4 +231,52 @@ export async function bread(blockNo: number): Promise<string> {
   // TODO: implementation
   const contents = await read(blockNo);
   return contents;
+}
+
+export function dumpBufferCache(buf: BufferCache) {
+  return JSON.stringify({
+    id: buf.id,
+    blockNo: buf.blockNo,
+    state: buf.state,
+    prevCache: buf.prevCache.id,
+    nextCache: buf.nextCache.id,
+    prevHash: buf.prevHash.id,
+    nextHash: buf.nextHash.id,
+  });
+}
+
+export function dumpFreeList() {
+  const bufList: any = [];
+  let current = freeList.sentinel;
+
+  do {
+    bufList.push(dumpBufferCache(current));
+    current = current.nextCache;
+  } while (current !== freeList.sentinel);
+
+  console.log('count, bufs', freeList.count, bufList);
+}
+
+export function dumpHashLists() {
+  const bufLists: any = [];
+  const counts: number[] = [];
+
+  hashLists.forEach((hashList, index) => {
+    const bufList: any = [];
+    let current = hashList.sentinel;
+    bufLists.push(bufList);
+    counts.push(hashList.count);
+
+    do {
+      bufList.push(dumpBufferCache(current));
+      current = current.nextHash;
+    } while (current !== hashList.sentinel);
+  });
+
+  console.log('counts, bufs', counts, bufLists);
+}
+
+export function db() {
+  dumpFreeList();
+  dumpHashLists();
 }
