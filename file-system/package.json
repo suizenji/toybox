@@ -1,0 +1,27 @@
+{
+  "name": "file-system",
+  "version": "1.0.0",
+  "description": "",
+  "main": "./dist/index.js",
+  "scripts": {
+    "start": "node ./dist",
+    "dev": "NODE_ENV=development npx nodemon --watch . --ext ts --exec 'npx tsc --noEmit && npx tsx ./index.ts'",
+    "test": "node --import tsx --test 'tests/**/*.test.ts'",
+    "prepare": "husky"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "husky": "^9.1.7",
+    "jsonc-parser": "^3.3.1",
+    "lint-staged": "^17.6.0",
+    "nodemon": "^3.1.11",
+    "prettier": "^3.9.10",
+    "tsc-alias": "^1.9.10",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
