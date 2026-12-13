@@ -2,36 +2,44 @@ import { read, write } from './driver';
 import assert from 'node:assert/strict';
 
 export enum BufferStatus {
-  NO_USE = -1,
-  FREE = 0,
-  USED = 1,
+  Free = 0,
+  Busy = 1,
 }
 
-type BufferCache = {
-  // device no
+type BufferLinks = {
+  prevFree: BufferNode;
+  nextFree: BufferNode;
+  prevHash: BufferNode;
+  nextHash: BufferNode;
+  id?: number;
+};
+
+export type SentinelNode = BufferLinks & {
+  kind: 'sentinel';
+};
+
+export type BufferHeader = BufferLinks & {
+  kind: 'buffer';
+  // device noは一旦無視
   blockNo: number;
   state: BufferStatus;
-  prevCache: BufferCache;
-  nextCache: BufferCache;
-  prevHash: BufferCache;
-  nextHash: BufferCache;
-  id?: number;
-  isDurty?: boolean;
+  isDirty?: boolean;
   data?: string;
 };
 
+export type BufferNode = SentinelNode | BufferHeader;
+
 export class BufferList {
-  sentinel: BufferCache;
+  sentinel: SentinelNode;
   count: number;
 
   constructor() {
     const sentinel = {
+      kind: 'sentinel',
       id: 0,
-      blockNo: -1,
-      state: BufferStatus.NO_USE,
-    } as BufferCache;
-    sentinel.prevCache = sentinel;
-    sentinel.nextCache = sentinel;
+    } as SentinelNode;
+    sentinel.prevFree = sentinel;
+    sentinel.nextFree = sentinel;
     sentinel.prevHash = sentinel;
     sentinel.nextHash = sentinel;
 
@@ -46,69 +54,73 @@ export class FreeList extends BufferList {
 
     super();
 
-    let current = this.sentinel;
+    let current: BufferNode = this.sentinel;
     for (let i = 1; i <= length; i++) {
       current = this.alloc(current);
       current.id = i;
     }
   }
 
-  put(buf: BufferCache, toHead = false) {
+  put(buf: BufferHeader, toHead = false) {
     if (toHead) {
-      const currentFirst = this.sentinel.nextCache;
+      const currentFirst = this.sentinel.nextFree;
 
-      this.sentinel.nextCache = buf;
-      buf.nextCache = currentFirst;
+      this.sentinel.nextFree = buf;
+      buf.nextFree = currentFirst;
 
-      currentFirst.prevCache = buf;
-      buf.prevCache = this.sentinel;
+      currentFirst.prevFree = buf;
+      buf.prevFree = this.sentinel;
     } else {
-      const currentTail = this.sentinel.prevCache;
+      const currentTail = this.sentinel.prevFree;
 
-      currentTail.nextCache = buf;
-      buf.nextCache = this.sentinel;
+      currentTail.nextFree = buf;
+      buf.nextFree = this.sentinel;
 
-      this.sentinel.prevCache = buf;
-      buf.prevCache = currentTail;
+      this.sentinel.prevFree = buf;
+      buf.prevFree = currentTail;
     }
 
     this.count++;
   }
 
-  remove(buf: BufferCache): BufferCache {
+  remove(buf: BufferHeader): BufferHeader {
     assert.ok(this.count > 0);
 
-    const prev = buf.prevCache;
-    const next = buf.nextCache;
-    prev.nextCache = next;
-    next.prevCache = prev;
+    const prev = buf.prevFree;
+    const next = buf.nextFree;
+    prev.nextFree = next;
+    next.prevFree = prev;
     this.count--;
 
-    buf.nextCache = buf;
-    buf.prevCache = buf;
+    buf.nextFree = buf;
+    buf.prevFree = buf;
 
     return buf;
   }
 
-  get(): BufferCache {
-    return this.remove(this.sentinel.nextCache);
+  get(): BufferHeader {
+    const head = this.sentinel.nextFree;
+    assert.ok(head.kind === 'buffer');
+
+    return this.remove(head);
   }
 
-  private alloc(target: BufferCache): BufferCache {
+  private alloc(target: BufferNode): BufferHeader {
     const prev = target;
-    const next = prev.nextCache;
+    const next = prev.nextFree;
 
     const newBuf = {
+      kind: 'buffer',
       blockNo: -1,
-      state: BufferStatus.FREE,
-      prevCache: prev,
-      nextCache: next,
-    } as BufferCache;
+      state: BufferStatus.Free,
+      prevFree: prev,
+      nextFree: next,
+    } as BufferHeader;
     newBuf.nextHash = newBuf;
     newBuf.prevHash = newBuf;
 
-    prev.nextCache = newBuf;
-    next.prevCache = newBuf;
+    prev.nextFree = newBuf;
+    next.prevFree = newBuf;
     this.count++;
 
     return newBuf;
@@ -116,7 +128,7 @@ export class FreeList extends BufferList {
 }
 
 export class HashList extends BufferList {
-  put(buf: BufferCache) {
+  put(buf: BufferHeader) {
     const currentTail = this.sentinel.prevHash;
 
     currentTail.nextHash = buf;
@@ -128,7 +140,7 @@ export class HashList extends BufferList {
     this.count++;
   }
 
-  remove(buf: BufferCache): BufferCache {
+  remove(buf: BufferHeader): BufferHeader {
     assert.ok(this.count > 0);
 
     const prev = buf.prevHash;
@@ -143,10 +155,10 @@ export class HashList extends BufferList {
     return buf;
   }
 
-  find(blockNo: number): BufferCache | null {
+  find(blockNo: number): BufferHeader | null {
     let current = this.sentinel.nextHash;
 
-    while (current !== this.sentinel) {
+    while (current.kind === 'buffer') {
       if (current.blockNo === blockNo) return current;
       current = current.nextHash;
     }
@@ -170,16 +182,16 @@ export function getHashList(blockNo: number): HashList | null {
   return hashLists[blockNo % HASH_LIST_SIZE] ?? null;
 }
 
-export async function getblk(blockNo: number): Promise<BufferCache> {
+export async function getblk(blockNo: number): Promise<BufferHeader> {
   const hashList = getHashList(blockNo);
   assert.ok(hashList);
   const hashedBuf = hashList.find(blockNo);
 
   if (hashedBuf) {
     // TODO: freeになるまで待機
-    if (hashedBuf.state !== BufferStatus.FREE) return getblk(blockNo);
+    if (hashedBuf.state !== BufferStatus.Free) return getblk(blockNo);
 
-    hashedBuf.state = BufferStatus.USED;
+    hashedBuf.state = BufferStatus.Busy;
 
     // free listから除外
     freeList.remove(hashedBuf);
@@ -194,12 +206,12 @@ export async function getblk(blockNo: number): Promise<BufferCache> {
   // assert.ok(!!freeBuf);
 
   // 遅延書き込み
-  if (freeBuf.isDurty) {
+  if (freeBuf.isDirty) {
     assert.ok(freeBuf.data !== void 0);
 
     const flushed = write(freeBuf.blockNo, freeBuf.data)
       .then(() => {
-        freeBuf.isDurty = false;
+        freeBuf.isDirty = false;
       })
       .finally(() => {
         freeList.put(freeBuf);
@@ -217,14 +229,16 @@ export async function getblk(blockNo: number): Promise<BufferCache> {
   return freeBuf;
 }
 
-export async function brelse(buf: BufferCache) {
+export async function brelse(buf: BufferHeader) {
   // TODO: 解放待ちのwake up
 
-  if (buf.isDurty) {
+  if (buf.isDirty) {
     freeList.put(buf, true);
   } else {
     freeList.put(buf);
   }
+
+  buf.state = BufferStatus.Free;
 }
 
 export async function bread(blockNo: number): Promise<string> {
@@ -233,25 +247,32 @@ export async function bread(blockNo: number): Promise<string> {
   return contents;
 }
 
-export function dumpBufferCache(buf: BufferCache) {
+export function dumpBufferNode(node: BufferNode) {
+  const links = {
+    id: node.id,
+    kind: node.kind,
+    prevFree: node.prevFree.id,
+    nextFree: node.nextFree.id,
+    prevHash: node.prevHash.id,
+    nextHash: node.nextHash.id,
+  };
+
+  if (node.kind === 'sentinel') return JSON.stringify(links);
+
   return JSON.stringify({
-    id: buf.id,
-    blockNo: buf.blockNo,
-    state: buf.state,
-    prevCache: buf.prevCache.id,
-    nextCache: buf.nextCache.id,
-    prevHash: buf.prevHash.id,
-    nextHash: buf.nextHash.id,
+    ...links,
+    blockNo: node.blockNo,
+    state: node.state,
   });
 }
 
 export function dumpFreeList() {
-  const bufList: any = [];
-  let current = freeList.sentinel;
+  const bufList: string[] = [];
+  let current: BufferNode = freeList.sentinel;
 
   do {
-    bufList.push(dumpBufferCache(current));
-    current = current.nextCache;
+    bufList.push(dumpBufferNode(current));
+    current = current.nextFree;
   } while (current !== freeList.sentinel);
 
   console.log('count, bufs', freeList.count, bufList);
@@ -262,13 +283,13 @@ export function dumpHashLists() {
   const counts: number[] = [];
 
   hashLists.forEach((hashList, index) => {
-    const bufList: any = [];
-    let current = hashList.sentinel;
+    const bufList: string[] = [];
+    let current: BufferNode = hashList.sentinel;
     bufLists.push(bufList);
     counts.push(hashList.count);
 
     do {
-      bufList.push(dumpBufferCache(current));
+      bufList.push(dumpBufferNode(current));
       current = current.nextHash;
     } while (current !== hashList.sentinel);
   });

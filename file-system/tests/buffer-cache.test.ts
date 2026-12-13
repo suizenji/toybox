@@ -6,11 +6,11 @@ type BufferList = kernel.BufferList;
 
 function forward(list: BufferList) {
   const nodes = [];
-  let current = list.sentinel.nextCache;
+  let current = list.sentinel.nextFree;
 
-  while (current !== list.sentinel) {
+  while (current.kind === 'buffer') {
     nodes.push(current);
-    current = current.nextCache;
+    current = current.nextFree;
     assert.ok(nodes.length < 16);
   }
 
@@ -23,8 +23,8 @@ function ids(list: BufferList) {
 
 function assertDoublyLinked(list: BufferList) {
   for (const node of [list.sentinel, ...forward(list)]) {
-    assert.equal(node.nextCache.prevCache, node);
-    assert.equal(node.prevCache.nextCache, node);
+    assert.equal(node.nextFree.prevFree, node);
+    assert.equal(node.prevFree.nextFree, node);
   }
 }
 
@@ -34,26 +34,28 @@ describe('BufferList', () => {
     const nodes = forward(list);
 
     assert.equal(list.sentinel.id, 0);
-    assert.equal(list.sentinel.blockNo, -1);
-    assert.equal(list.sentinel.state, kernel.BufferStatus.NO_USE);
+    assert.equal(list.sentinel.kind, 'sentinel');
     assert.deepEqual(ids(list), [1, 2, 3]);
     assert.equal(list.count, 3);
     for (const node of nodes) {
       assert.equal(node.blockNo, -1);
-      assert.equal(node.state, kernel.BufferStatus.FREE);
+      assert.equal(node.state, kernel.BufferStatus.Free);
     }
     assertDoublyLinked(list);
 
     const single = new kernel.FreeList(1);
     assert.deepEqual(ids(single), [1]);
     assert.equal(single.count, 1);
-    assert.equal(single.sentinel.nextCache, single.sentinel.prevCache);
+    assert.equal(single.sentinel.nextFree, single.sentinel.prevFree);
     assertDoublyLinked(single);
   });
 
   it('get と remove は輪を保ったまま外し、空なら番兵が自分を指す', () => {
     const list = new kernel.FreeList(3);
-    const middle = list.sentinel.nextCache.nextCache;
+    const head = list.sentinel.nextFree;
+    assert.ok(head.kind === 'buffer');
+    const middle = head.nextFree;
+    assert.ok(middle.kind === 'buffer');
 
     assert.equal(list.remove(middle), middle);
     assert.deepEqual(ids(list), [1, 3]);
@@ -64,11 +66,13 @@ describe('BufferList', () => {
     assert.deepEqual(ids(list), [3]);
     assert.equal(list.count, 1);
 
-    assert.equal(list.remove(list.sentinel.prevCache).id, 3);
+    const tail = list.sentinel.prevFree;
+    assert.ok(tail.kind === 'buffer');
+    assert.equal(list.remove(tail).id, 3);
     assert.deepEqual(ids(list), []);
     assert.equal(list.count, 0);
-    assert.equal(list.sentinel.nextCache, list.sentinel);
-    assert.equal(list.sentinel.prevCache, list.sentinel);
+    assert.equal(list.sentinel.nextFree, list.sentinel);
+    assert.equal(list.sentinel.prevFree, list.sentinel);
     assert.throws(() => list.get());
   });
 
@@ -93,8 +97,8 @@ describe('BufferList', () => {
       empty.put(buf, toHeadFlag);
       assert.deepEqual(ids(empty), [1]);
       assert.equal(empty.count, 1);
-      assert.equal(empty.sentinel.nextCache, buf);
-      assert.equal(empty.sentinel.prevCache, buf);
+      assert.equal(empty.sentinel.nextFree, buf);
+      assert.equal(empty.sentinel.prevFree, buf);
       assertDoublyLinked(empty);
     }
   });
@@ -104,7 +108,7 @@ function hashForward(list: kernel.HashList) {
   const nodes = [];
   let current = list.sentinel.nextHash;
 
-  while (current !== list.sentinel) {
+  while (current.kind === 'buffer') {
     nodes.push(current);
     current = current.nextHash;
     assert.ok(nodes.length < 16);
@@ -170,16 +174,16 @@ describe('HashList', () => {
   it('付け替えはフリーリストのリンクを変えない', () => {
     const free = new kernel.FreeList(3);
     const buf = free.get();
-    const prev = buf.prevCache;
-    const next = buf.nextCache;
+    const prev = buf.prevFree;
+    const next = buf.nextFree;
     buf.blockNo = 7;
 
     const hash = new kernel.HashList();
     hash.put(buf);
     hash.remove(buf);
 
-    assert.equal(buf.prevCache, prev);
-    assert.equal(buf.nextCache, next);
+    assert.equal(buf.prevFree, prev);
+    assert.equal(buf.nextFree, next);
     assert.deepEqual(ids(free), [2, 3]);
     assert.equal(free.count, 2);
     assertDoublyLinked(free);
