@@ -88,6 +88,10 @@ export class FreeList extends BufferList {
 
     const prev = buf.prevFree;
     const next = buf.nextFree;
+
+    assert.notEqual(prev, buf, 'free listから外れている場合はNG');
+    assert.notEqual(next, buf, 'free listから外れている場合はNG');
+
     prev.nextFree = next;
     next.prevFree = prev;
     this.count--;
@@ -224,6 +228,7 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
   const oldHashList = getHashList(freeBuf.blockNo);
   oldHashList?.remove(freeBuf);
   freeBuf.blockNo = blockNo;
+  freeBuf.state = BufferStatus.Busy;
   hashList.put(freeBuf);
 
   return freeBuf;

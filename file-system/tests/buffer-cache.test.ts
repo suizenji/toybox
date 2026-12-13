@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { access, unlink } from 'node:fs/promises';
 import * as kernel from '@/kernel';
 
 type BufferList = kernel.BufferList;
@@ -187,5 +188,294 @@ describe('HashList', () => {
     assert.deepEqual(ids(free), [2, 3]);
     assert.equal(free.count, 2);
     assertDoublyLinked(free);
+  });
+});
+
+function hashList(blockNo: number) {
+  const list = kernel.getHashList(blockNo);
+  assert.ok(list);
+  return list;
+}
+
+function hashCounts() {
+  return kernel.hashLists.map((list) => list.count);
+}
+
+function diskPath(blockNo: number) {
+  return `${kernel.BLOCK_PATH}/${blockNo}`;
+}
+
+async function removeDisk(blockNo: number) {
+  await unlink(diskPath(blockNo)).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  });
+}
+
+async function takeFree(blockNo: number) {
+  const buf = await kernel.getblk(blockNo);
+  assert.equal(buf.blockNo, blockNo);
+  assert.equal(buf.state, kernel.BufferStatus.Busy);
+  return buf;
+}
+
+async function takeAll(origin: number) {
+  const total = kernel.freeList.count;
+  const bufs = [];
+  for (let i = 0; i < total; i++) {
+    bufs.push(await takeFree(origin + i));
+  }
+  assert.equal(kernel.freeList.count, 0);
+  return bufs;
+}
+
+async function restore(buf: kernel.BufferHeader | undefined) {
+  if (!buf) return;
+
+  buf.isDirty = false;
+  if (buf.state === kernel.BufferStatus.Busy) {
+    await kernel.brelse(buf);
+    return;
+  }
+  if (buf.prevFree === buf) {
+    kernel.freeList.put(buf);
+    buf.state = kernel.BufferStatus.Free;
+  }
+}
+
+describe('getblk と brelse', { concurrency: false }, () => {
+  it('未割当バッファのミスは Busy でハッシュに載り、フリーリストの count は輪と一致する', async () => {
+    const before = kernel.freeList.count;
+    const beforeHash = hashCounts();
+    const hash = hashList(10);
+    assert.equal(hash.find(10), null);
+
+    const buf = await kernel.getblk(10);
+
+    assert.equal(buf.blockNo, 10);
+    assert.equal(buf.state, kernel.BufferStatus.Busy);
+    assert.equal(kernel.freeList.count, before - 1);
+    assert.equal(forward(kernel.freeList).length, kernel.freeList.count);
+    assert.equal(forward(kernel.freeList).includes(buf), false);
+    const expectedHash = [...beforeHash];
+    const hashIndex = 10 % kernel.HASH_LIST_SIZE;
+    const bucketCount = expectedHash[hashIndex];
+    assert.ok(bucketCount !== undefined);
+    expectedHash[hashIndex] = bucketCount + 1;
+    assert.deepEqual(hashCounts(), expectedHash);
+    assert.equal(hash.find(10), buf);
+    assertHashLinked(hash);
+
+    await kernel.brelse(buf);
+    assert.equal(buf.state, kernel.BufferStatus.Free);
+    assert.equal(kernel.freeList.count, before);
+    assert.equal(forward(kernel.freeList).includes(buf), true);
+    assert.equal(hash.find(10), buf);
+    assertDoublyLinked(kernel.freeList);
+  });
+
+  it('解放済みのブロックは同じバッファを返し、別のバッファは消費しない', async () => {
+    const first = await takeFree(20);
+    await kernel.brelse(first);
+    const count = kernel.freeList.count;
+    const buckets = hashCounts();
+
+    const second = await takeFree(20);
+
+    assert.equal(second, first);
+    assert.equal(kernel.freeList.count, count - 1);
+    assert.deepEqual(hashCounts(), buckets);
+    assert.equal(forward(kernel.freeList).includes(second), false);
+
+    await kernel.brelse(second);
+  });
+
+  it('ハッシュにあるダーティバッファは書き出さずに返す', async () => {
+    const buf = await takeFree(21);
+    buf.data = 'keep';
+    buf.isDirty = true;
+    await kernel.brelse(buf);
+
+    const again = await takeFree(21);
+
+    assert.equal(again, buf);
+    assert.equal(again.data, 'keep');
+    assert.equal(again.isDirty, true);
+    assert.equal(hashList(21).find(21), again);
+    await assert.rejects(() => access(diskPath(21)));
+
+    again.isDirty = false;
+    await kernel.brelse(again);
+  });
+
+  it('クリーンは末尾、ダーティは先頭へ戻り、ハッシュには残る', async () => {
+    assert.ok(kernel.freeList.count >= 4);
+
+    const clean = await takeFree(30);
+    const explicit = await takeFree(32);
+    const dirty = await takeFree(31);
+    explicit.isDirty = false;
+    dirty.data = 'head';
+    dirty.isDirty = true;
+
+    await kernel.brelse(clean);
+    assert.equal(clean.state, kernel.BufferStatus.Free);
+    assert.equal(kernel.freeList.sentinel.prevFree, clean);
+    assert.notEqual(kernel.freeList.sentinel.nextFree, clean);
+    assert.equal(hashList(30).find(30), clean);
+
+    await kernel.brelse(explicit);
+    assert.equal(kernel.freeList.sentinel.prevFree, explicit);
+    assert.notEqual(kernel.freeList.sentinel.nextFree, explicit);
+
+    await kernel.brelse(dirty);
+    assert.equal(dirty.state, kernel.BufferStatus.Free);
+    assert.equal(kernel.freeList.sentinel.nextFree, dirty);
+    assert.equal(kernel.freeList.sentinel.prevFree, explicit);
+    assert.equal(hashList(31).find(31), dirty);
+    assertDoublyLinked(kernel.freeList);
+
+    dirty.isDirty = false;
+  });
+
+  it('フリーリストに1個のバッファへのヒットは輪から外せる', async () => {
+    const held = await takeAll(700);
+    const only = held[0];
+    assert.ok(only);
+
+    try {
+      await kernel.brelse(only);
+      assert.equal(kernel.freeList.count, 1);
+      assert.equal(kernel.freeList.sentinel.nextFree, only);
+      assert.equal(kernel.freeList.sentinel.prevFree, only);
+
+      const again = await takeFree(700);
+      assert.equal(again, only);
+      assert.equal(kernel.freeList.count, 0);
+      assert.equal(kernel.freeList.sentinel.nextFree, kernel.freeList.sentinel);
+      assert.equal(kernel.freeList.sentinel.prevFree, kernel.freeList.sentinel);
+    } finally {
+      for (const buf of held) await restore(buf);
+    }
+  });
+
+  it('別ブロックのミスは先頭のダーティを書き出してから別バッファを返す', async () => {
+    const dirty = await takeFree(40);
+    dirty.data = 'delayed';
+    dirty.isDirty = true;
+    let taken: kernel.BufferHeader | undefined;
+
+    try {
+      await kernel.brelse(dirty);
+      assert.equal(kernel.freeList.sentinel.nextFree, dirty);
+
+      taken = await takeFree(41);
+
+      assert.notEqual(taken, dirty);
+      assert.equal(dirty.blockNo, 40);
+      assert.equal(dirty.isDirty, false);
+      assert.equal(dirty.state, kernel.BufferStatus.Free);
+      assert.equal(hashList(40).find(40), dirty);
+      assert.equal(kernel.freeList.sentinel.prevFree, dirty);
+      assert.equal(forward(kernel.freeList).includes(dirty), true);
+      assertDoublyLinked(kernel.freeList);
+      await access(diskPath(40));
+    } finally {
+      await removeDisk(40);
+      await restore(taken);
+      await restore(dirty);
+    }
+  });
+
+  it('空きがダーティ一つのときは書き戻してからそのバッファを要求ブロックに使う', async () => {
+    const held = await takeAll(900);
+    const only = held[0];
+    assert.ok(only);
+    only.data = 'only';
+    only.isDirty = true;
+
+    try {
+      await kernel.brelse(only);
+      assert.equal(kernel.freeList.count, 1);
+      assert.equal(kernel.freeList.sentinel.nextFree, only);
+      assert.equal(kernel.freeList.sentinel.prevFree, only);
+
+      const taken = await takeFree(990);
+
+      assert.equal(taken, only);
+      assert.equal(taken.isDirty, false);
+      assert.equal(hashList(900).find(900), null);
+      assert.equal(hashList(990).find(990), taken);
+      assert.equal(kernel.freeList.count, 0);
+      await access(diskPath(900));
+    } finally {
+      await removeDisk(900);
+      for (const buf of held) await restore(buf);
+    }
+  });
+
+  it('付け替えは旧ハッシュから外し、新しいハッシュへ載せる', async () => {
+    const held = await takeAll(800);
+    const sameBucket = held[0];
+    const otherBucket = held[1];
+    assert.ok(sameBucket);
+    assert.ok(otherBucket);
+
+    try {
+      assert.equal(sameBucket.blockNo, 800);
+      await kernel.brelse(sameBucket);
+      const stayed = await takeFree(808);
+      assert.equal(stayed, sameBucket);
+      assert.equal(hashList(800), hashList(808));
+      assert.equal(hashList(800).find(800), null);
+      assert.equal(hashList(808).find(808), stayed);
+      assertHashLinked(hashList(808));
+
+      assert.equal(otherBucket.blockNo, 801);
+      const from = hashList(801);
+      const to = hashList(810);
+      const fromCount = from.count;
+      const toCount = to.count;
+      await kernel.brelse(otherBucket);
+      const moved = await takeFree(810);
+
+      assert.equal(moved, otherBucket);
+      assert.notEqual(from, to);
+      assert.equal(from.find(801), null);
+      assert.equal(to.find(810), moved);
+      assert.equal(from.count, fromCount - 1);
+      assert.equal(to.count, toCount + 1);
+      assertHashLinked(from);
+      assertHashLinked(to);
+    } finally {
+      for (const buf of held) await restore(buf);
+    }
+  });
+
+  it('data の無いダーティバッファは再利用に失敗し、フリーリストから外れたままになる', async () => {
+    const buf = await takeFree(50);
+    delete buf.data;
+    buf.isDirty = true;
+    assert.equal(buf.data, undefined);
+    await kernel.brelse(buf);
+    assert.equal(kernel.freeList.sentinel.nextFree, buf);
+    const before = kernel.freeList.count;
+
+    try {
+      await assert.rejects(() => kernel.getblk(51));
+      assert.equal(buf.prevFree, buf);
+      assert.equal(buf.nextFree, buf);
+      assert.equal(buf.isDirty, true);
+      assert.equal(kernel.freeList.count, before - 1);
+      assert.equal(forward(kernel.freeList).includes(buf), false);
+    } finally {
+      await removeDisk(50);
+      await restore(buf);
+    }
+
+    assert.equal(kernel.freeList.count, before);
+    assertDoublyLinked(kernel.freeList);
   });
 });
