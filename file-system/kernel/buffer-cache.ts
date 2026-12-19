@@ -23,7 +23,6 @@ export type BufferHeader = BufferLinks & {
   // device noは一旦無視
   blockNo: number;
   state: BufferStatus;
-  // この blockNo の内容が data に入っている
   isValid: boolean;
   isDirty?: boolean;
   data?: string;
@@ -186,6 +185,7 @@ export const hashLists: HashList[] = Array.from(
 export const h = hashLists;
 
 export function getHashList(blockNo: number): HashList | null {
+  // 初回取得時はcache miss (blockNo: -1) のためnull
   return hashLists[blockNo % HASH_LIST_SIZE] ?? null;
 }
 
@@ -216,15 +216,14 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
   if (freeBuf.isDirty) {
     assert.ok(freeBuf.data !== void 0);
 
-    const flushed = write(freeBuf.blockNo, freeBuf.data)
-      .then(() => {
-        freeBuf.isDirty = false;
-      })
-      .finally(() => {
-        freeList.put(freeBuf);
-      });
+    try {
+      await write(freeBuf.blockNo, freeBuf.data);
+      freeBuf.isDirty = false;
+    } finally {
+      freeList.put(freeBuf);
+    }
 
-    return flushed.then(() => getblk(blockNo));
+    return getblk(blockNo);
   }
 
   // hashに配置
