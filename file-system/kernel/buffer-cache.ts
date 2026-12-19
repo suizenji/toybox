@@ -1,4 +1,5 @@
 import { read, write } from './drivers/store';
+import { SleeperManager } from './process';
 import assert from 'node:assert/strict';
 
 export enum BufferStatus {
@@ -184,6 +185,8 @@ export const hashLists: HashList[] = Array.from(
 );
 export const h = hashLists;
 
+export const sleeper = new SleeperManager();
+
 export function getHashList(blockNo: number): HashList | null {
   // 初回取得時はcache miss (blockNo: -1) のためnull
   return hashLists[blockNo % HASH_LIST_SIZE] ?? null;
@@ -195,8 +198,11 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
   const hashedBuf = hashList.find(blockNo);
 
   if (hashedBuf) {
-    // TODO: freeになるまで待機
-    if (hashedBuf.state !== BufferStatus.Free) return getblk(blockNo);
+    // freeになるまで待機
+    if (hashedBuf.state !== BufferStatus.Free) {
+      // console.log('freeになるまで待機');
+      return sleeper.sleep(() => getblk(blockNo));
+    }
 
     hashedBuf.state = BufferStatus.Busy;
 
@@ -206,8 +212,11 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
     return hashedBuf;
   }
 
-  // TODO: 自由リストが空くまで待機
-  if (freeList.count < 1) return getblk(blockNo);
+  // 自由リストが空くまで待機
+  if (freeList.count < 1) {
+    // console.log('自由リストが空くまで待機');
+    return sleeper.sleep(() => getblk(blockNo));
+  }
 
   const freeBuf = freeList.get();
   // assert.ok(!!freeBuf);
@@ -239,8 +248,6 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
 }
 
 export async function brelse(buf: BufferHeader) {
-  // TODO: 解放待ちのwake up
-
   if (buf.isDirty) {
     freeList.put(buf, true);
   } else {
@@ -248,6 +255,8 @@ export async function brelse(buf: BufferHeader) {
   }
 
   buf.state = BufferStatus.Free;
+
+  sleeper.wakeup();
 }
 
 export async function bread(blockNo: number): Promise<BufferHeader> {

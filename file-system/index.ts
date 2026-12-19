@@ -56,6 +56,16 @@ function db() {
   dumpHashLists();
 }
 
+async function ate() {
+  const blocks: kernel.BufferHeader[] = [];
+
+  for (let i = 0; i < kernel.FREE_LIST_SIZE; i++) {
+    blocks.push(await kernel.getblk(i));
+  }
+
+  return blocks;
+}
+
 const bind = (obj: object) => {
   for (const [name, value] of Object.entries(obj)) {
     //  if (typeof value !== 'function') continue;
@@ -65,4 +75,4 @@ const bind = (obj: object) => {
 
 bind(kernel);
 bind(bin);
-bind({ dumpBufferNode, dumpFreeList, dumpHashLists, db });
+bind({ dumpBufferNode, dumpFreeList, dumpHashLists, db, ate });
