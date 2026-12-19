@@ -1,6 +1,5 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, unlink } from 'node:fs/promises';
 import * as kernel from '@/kernel';
 
 type BufferList = kernel.BufferList;
@@ -202,18 +201,15 @@ function hashCounts() {
   return kernel.hashLists.map((list) => list.count);
 }
 
-function diskPath(blockNo: number) {
-  return `${kernel.BLOCK_PATH}/${blockNo}`;
-}
+before(() => {
+  kernel.memoryStore.reset();
+  kernel.setStore(kernel.memoryStore);
+});
 
-async function removeDisk(blockNo: number) {
-  await unlink(diskPath(blockNo)).catch((error: unknown) => {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return;
-    }
-    throw error;
-  });
-}
+after(() => {
+  kernel.memoryStore.reset();
+  kernel.setStore(kernel.diskStore);
+});
 
 async function takeFree(blockNo: number) {
   const buf = await kernel.getblk(blockNo);
@@ -305,7 +301,7 @@ describe('getblk と brelse', { concurrency: false }, () => {
     assert.equal(again.data, 'keep');
     assert.equal(again.isDirty, true);
     assert.equal(hashList(21).find(21), again);
-    await assert.rejects(() => access(diskPath(21)));
+    assert.equal(kernel.memoryStore.has(21), false);
 
     again.isDirty = false;
     await kernel.brelse(again);
@@ -382,9 +378,8 @@ describe('getblk と brelse', { concurrency: false }, () => {
       assert.equal(kernel.freeList.sentinel.prevFree, dirty);
       assert.equal(forward(kernel.freeList).includes(dirty), true);
       assertDoublyLinked(kernel.freeList);
-      await access(diskPath(40));
+      assert.equal(await kernel.read(40), 'delayed');
     } finally {
-      await removeDisk(40);
       await restore(taken);
       await restore(dirty);
     }
@@ -410,9 +405,8 @@ describe('getblk と brelse', { concurrency: false }, () => {
       assert.equal(hashList(900).find(900), null);
       assert.equal(hashList(990).find(990), taken);
       assert.equal(kernel.freeList.count, 0);
-      await access(diskPath(900));
+      assert.equal(await kernel.read(900), 'only');
     } finally {
-      await removeDisk(900);
       for (const buf of held) await restore(buf);
     }
   });
@@ -472,7 +466,6 @@ describe('getblk と brelse', { concurrency: false }, () => {
       assert.equal(kernel.freeList.count, before - 1);
       assert.equal(forward(kernel.freeList).includes(buf), false);
     } finally {
-      await removeDisk(50);
       await restore(buf);
     }
 
@@ -518,12 +511,12 @@ describe('getblk と brelse', { concurrency: false }, () => {
     }
   });
 
-  it('bread の失敗後は Free に戻り、次の読み出しはディスクを読む', async () => {
+  it('bread の失敗後は Free に戻り、次の読み出しは装置を読む', async () => {
     const blockNo = 1800;
     let buf: kernel.BufferHeader | null | undefined;
 
     try {
-      await removeDisk(blockNo);
+      assert.equal(kernel.memoryStore.has(blockNo), false);
       await assert.rejects(() => kernel.bread(blockNo));
 
       buf = hashList(blockNo).find(blockNo);
@@ -541,12 +534,11 @@ describe('getblk と brelse', { concurrency: false }, () => {
       assert.equal(again.isValid, true);
       assert.equal(again.data, 'fresh');
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
 
-  it('有効なバッファはディスクが無くても data を返す', async () => {
+  it('有効なバッファは装置上に無くても data を返す', async () => {
     const blockNo = 1900;
     let buf: kernel.BufferHeader | undefined;
 
@@ -559,26 +551,24 @@ describe('getblk と brelse', { concurrency: false }, () => {
       assert.equal(buf.data, 'cached');
 
       await kernel.brelse(buf);
-      await removeDisk(blockNo);
+      kernel.memoryStore.reset();
 
       const again = await kernel.bread(blockNo);
       assert.equal(again, buf);
       assert.equal(again.isValid, true);
       assert.equal(again.data, 'cached');
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
 });
 
 describe('bwrite', { concurrency: false }, () => {
-  it('同期書き込みはディスクへ出し、有効かつクリーンな Busy バッファのまま残す', async () => {
+  it('同期書き込みは装置へ出し、有効かつクリーンな Busy バッファのまま残す', async () => {
     const blockNo = 2000;
     let buf: kernel.BufferHeader | undefined;
 
     try {
-      await removeDisk(blockNo);
       buf = await takeFree(blockNo);
       buf.data = 'written';
       buf.isDirty = true;
@@ -600,12 +590,11 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(kernel.freeList.sentinel.prevFree, buf);
       assert.equal(hashList(blockNo).find(blockNo), buf);
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
 
-  it('書き込み後はディスクが無くても bread がキャッシュを返す', async () => {
+  it('書き込み後は装置上に無くても bread がキャッシュを返す', async () => {
     const blockNo = 2010;
     let buf: kernel.BufferHeader | undefined;
 
@@ -615,7 +604,7 @@ describe('bwrite', { concurrency: false }, () => {
       buf.isDirty = true;
       await kernel.bwrite(buf);
       await kernel.brelse(buf);
-      await removeDisk(blockNo);
+      kernel.memoryStore.reset();
 
       const again = await kernel.bread(blockNo);
       assert.equal(again, buf);
@@ -624,7 +613,6 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(again.isDirty, false);
       assert.equal(again.data, 'cached-write');
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
@@ -645,7 +633,6 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(buf.data, '');
       assert.equal(await kernel.read(blockNo), '');
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
@@ -666,9 +653,8 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(buf.isDirty, true);
       assert.equal(buf.isValid, false);
       assert.equal(buf.data, undefined);
-      await assert.rejects(() => access(diskPath(blockNo)));
+      assert.equal(kernel.memoryStore.has(blockNo), false);
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
@@ -690,9 +676,8 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(buf.isDirty, true);
       assert.equal(buf.data, 'free');
       assert.equal(forward(kernel.freeList).includes(buf), true);
-      await assert.rejects(() => access(diskPath(blockNo)));
+      assert.equal(kernel.memoryStore.has(blockNo), false);
     } finally {
-      await removeDisk(blockNo);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
@@ -700,13 +685,19 @@ describe('bwrite', { concurrency: false }, () => {
   it('書き込み失敗時は dirty と valid を維持し Busy のまま残す', async () => {
     const blockNo = 2050;
     let buf: kernel.BufferHeader | undefined;
+    const failingStore: kernel.BlockStore = {
+      read: (target) => kernel.memoryStore.read(target),
+      async write() {
+        throw new Error('write failed');
+      },
+    };
 
     try {
       buf = await takeFree(blockNo);
       buf.data = 'fail';
       buf.isDirty = true;
       buf.isValid = false;
-      buf.blockNo = -1;
+      kernel.setStore(failingStore);
 
       await assert.rejects(() => kernel.bwrite(buf!));
 
@@ -714,9 +705,9 @@ describe('bwrite', { concurrency: false }, () => {
       assert.equal(buf.isDirty, true);
       assert.equal(buf.isValid, false);
       assert.equal(buf.data, 'fail');
+      assert.equal(kernel.memoryStore.has(blockNo), false);
     } finally {
-      if (buf) buf.blockNo = blockNo;
-      await removeDisk(blockNo);
+      kernel.setStore(kernel.memoryStore);
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });

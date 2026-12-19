@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { BLOCK_SIZE, type BlockStore } from './store-interface';
 
 export type MemoryStore = BlockStore & {
+  has(blockNo: number): boolean;
   reset(): void;
 };
 
@@ -20,6 +21,10 @@ export function createMemoryStore(): MemoryStore {
     async write(blockNo: number, content: string): Promise<void> {
       assert.ok(blockNo >= 0);
       blocks.set(blockNo, String(content).slice(0, BLOCK_SIZE));
+    },
+
+    has(blockNo: number) {
+      return blocks.has(blockNo);
     },
 
     reset() {
