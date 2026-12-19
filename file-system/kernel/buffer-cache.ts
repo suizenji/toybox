@@ -1,4 +1,4 @@
-import { read, write } from './driver';
+import { read, write } from './drivers/store';
 import assert from 'node:assert/strict';
 
 export enum BufferStatus {

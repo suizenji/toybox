@@ -1,23 +1,29 @@
-import type { BlockStore } from './store-interface';
+import assert from 'node:assert/strict';
+import { BLOCK_SIZE, type BlockStore } from './store-interface';
 
 export type MemoryStore = BlockStore & {
   reset(): void;
 };
 
 export function createMemoryStore(): MemoryStore {
+  const blocks = new Map<number, string>();
+
   return {
-    async read(_blockNo: number): Promise<string> {
-      // TODO: メモリからブロックを読む
-      throw new Error('TODO: memoryStore.read');
+    async read(blockNo: number): Promise<string> {
+      assert.ok(blockNo >= 0);
+
+      const content = blocks.get(blockNo);
+      assert.ok(content !== undefined);
+      return content;
     },
 
-    async write(_blockNo: number, _content: string): Promise<void> {
-      // TODO: メモリへブロックを書く
-      throw new Error('TODO: memoryStore.write');
+    async write(blockNo: number, content: string): Promise<void> {
+      assert.ok(blockNo >= 0);
+      blocks.set(blockNo, String(content).slice(0, BLOCK_SIZE));
     },
 
     reset() {
-      // TODO: 保持しているブロックを捨てる
+      blocks.clear();
     },
   };
 }
