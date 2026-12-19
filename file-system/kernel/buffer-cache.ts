@@ -22,9 +22,9 @@ export type BufferHeader = BufferLinks & {
   kind: 'buffer';
   // device noは一旦無視
   blockNo: number;
-  state: BufferStatus;
-  isValid: boolean;
-  isDirty?: boolean;
+  state: BufferStatus; // 誰かがバッファを掴んでいるか否か
+  isValid: boolean; // data がこの blockNo の内容として信用できるか
+  isDirty?: boolean; // 再利用や解放の前に書き戻す必要があるか
   data?: string;
 };
 
@@ -268,6 +268,11 @@ export async function bread(blockNo: number): Promise<BufferHeader> {
   }
 }
 
-export async function bwrite() {
-  // TODO: impl
+export async function bwrite(buf: BufferHeader) {
+  assert.equal(buf.state, BufferStatus.Busy);
+  assert.ok(buf.data !== void 0);
+
+  await write(buf.blockNo, buf.data);
+  buf.isValid = true;
+  buf.isDirty = false;
 }

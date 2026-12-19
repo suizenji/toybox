@@ -571,3 +571,153 @@ describe('getblk と brelse', { concurrency: false }, () => {
     }
   });
 });
+
+describe('bwrite', { concurrency: false }, () => {
+  it('同期書き込みはディスクへ出し、有効かつクリーンな Busy バッファのまま残す', async () => {
+    const blockNo = 2000;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      await removeDisk(blockNo);
+      buf = await takeFree(blockNo);
+      buf.data = 'written';
+      buf.isDirty = true;
+      buf.isValid = false;
+      const freeCount = kernel.freeList.count;
+
+      await kernel.bwrite(buf);
+
+      assert.equal(buf.state, kernel.BufferStatus.Busy);
+      assert.equal(buf.isValid, true);
+      assert.equal(buf.isDirty, false);
+      assert.equal(buf.data, 'written');
+      assert.equal(kernel.freeList.count, freeCount);
+      assert.equal(forward(kernel.freeList).includes(buf), false);
+      assert.equal(await kernel.read(blockNo), 'written');
+
+      await kernel.brelse(buf);
+      assert.equal(buf.state, kernel.BufferStatus.Free);
+      assert.equal(kernel.freeList.sentinel.prevFree, buf);
+      assert.equal(hashList(blockNo).find(blockNo), buf);
+    } finally {
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+
+  it('書き込み後はディスクが無くても bread がキャッシュを返す', async () => {
+    const blockNo = 2010;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      buf = await takeFree(blockNo);
+      buf.data = 'cached-write';
+      buf.isDirty = true;
+      await kernel.bwrite(buf);
+      await kernel.brelse(buf);
+      await removeDisk(blockNo);
+
+      const again = await kernel.bread(blockNo);
+      assert.equal(again, buf);
+      assert.equal(again.state, kernel.BufferStatus.Busy);
+      assert.equal(again.isValid, true);
+      assert.equal(again.isDirty, false);
+      assert.equal(again.data, 'cached-write');
+    } finally {
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+
+  it('空文字の data も書き込める', async () => {
+    const blockNo = 2020;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      buf = await takeFree(blockNo);
+      buf.data = '';
+      buf.isDirty = true;
+
+      await kernel.bwrite(buf);
+
+      assert.equal(buf.isValid, true);
+      assert.equal(buf.isDirty, false);
+      assert.equal(buf.data, '');
+      assert.equal(await kernel.read(blockNo), '');
+    } finally {
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+
+  it('data が無いバッファは書き込まず、状態を変えない', async () => {
+    const blockNo = 2030;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      buf = await takeFree(blockNo);
+      delete buf.data;
+      buf.isDirty = true;
+      buf.isValid = false;
+
+      await assert.rejects(() => kernel.bwrite(buf!));
+
+      assert.equal(buf.state, kernel.BufferStatus.Busy);
+      assert.equal(buf.isDirty, true);
+      assert.equal(buf.isValid, false);
+      assert.equal(buf.data, undefined);
+      await assert.rejects(() => access(diskPath(blockNo)));
+    } finally {
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+
+  it('Free のバッファは書き込まない', async () => {
+    const blockNo = 2040;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      buf = await takeFree(blockNo);
+      buf.data = 'free';
+      buf.isDirty = true;
+      await kernel.brelse(buf);
+      assert.equal(buf.state, kernel.BufferStatus.Free);
+
+      await assert.rejects(() => kernel.bwrite(buf!));
+
+      assert.equal(buf.state, kernel.BufferStatus.Free);
+      assert.equal(buf.isDirty, true);
+      assert.equal(buf.data, 'free');
+      assert.equal(forward(kernel.freeList).includes(buf), true);
+      await assert.rejects(() => access(diskPath(blockNo)));
+    } finally {
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+
+  it('書き込み失敗時は dirty と valid を維持し Busy のまま残す', async () => {
+    const blockNo = 2050;
+    let buf: kernel.BufferHeader | undefined;
+
+    try {
+      buf = await takeFree(blockNo);
+      buf.data = 'fail';
+      buf.isDirty = true;
+      buf.isValid = false;
+      buf.blockNo = -1;
+
+      await assert.rejects(() => kernel.bwrite(buf!));
+
+      assert.equal(buf.state, kernel.BufferStatus.Busy);
+      assert.equal(buf.isDirty, true);
+      assert.equal(buf.isValid, false);
+      assert.equal(buf.data, 'fail');
+    } finally {
+      if (buf) buf.blockNo = blockNo;
+      await removeDisk(blockNo);
+      await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
+    }
+  });
+});
