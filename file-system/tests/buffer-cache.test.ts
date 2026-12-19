@@ -561,6 +561,216 @@ describe('getblk と brelse', { concurrency: false }, () => {
       await restore(buf ?? hashList(blockNo).find(blockNo) ?? undefined);
     }
   });
+
+  it('遅延書き込みの失敗後は空き待ちを起こし、フリーリストに戻ったバッファを使える', async () => {
+    const held = await takeAll(3000);
+    const dirty = held[0];
+    assert.ok(dirty);
+    dirty.data = 'dirty';
+    dirty.isDirty = true;
+    await kernel.brelse(dirty);
+
+    let releaseWrite: () => void = () => {};
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let writeStarted: () => void = () => {};
+    const writeStartedGate = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    const original = kernel.getStore();
+    kernel.setStore({
+      read: (blockNo) => original.read(blockNo),
+      async write() {
+        writeStarted();
+        await writeGate;
+        throw new Error('write failed');
+      },
+    });
+
+    const first = kernel.getblk(3100);
+    let waiter: Promise<kernel.BufferHeader> | undefined;
+    let taken: kernel.BufferHeader | undefined;
+
+    try {
+      await writeStartedGate;
+      waiter = kernel.getblk(3101);
+      await Promise.resolve();
+      kernel.setStore(kernel.memoryStore);
+      releaseWrite();
+
+      await assert.rejects(() => first);
+
+      taken = await Promise.race([
+        waiter,
+        new Promise<kernel.BufferHeader>((_, reject) => {
+          setTimeout(() => reject(new Error('waiter timed out')), 200);
+        }),
+      ]);
+      assert.equal(taken.blockNo, 3101);
+      assert.equal(taken.state, kernel.BufferStatus.Busy);
+    } finally {
+      kernel.setStore(kernel.memoryStore);
+      dirty.isDirty = false;
+      await restore(taken);
+      await restore(dirty);
+      for (const buf of held.slice(1)) await restore(buf);
+    }
+  });
+
+  it('遅延書き込みの成功後は空き待ちを起こし、再試行が Busy ヒットしても別要求が進む', async () => {
+    const held = await takeAll(3200);
+    const dirty = held[0];
+    const clean = held[1];
+    assert.ok(dirty);
+    assert.ok(clean);
+    dirty.data = 'dirty-a';
+    dirty.isDirty = true;
+    await kernel.brelse(dirty);
+    await kernel.brelse(clean);
+
+    let releaseWrite: () => void = () => {};
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let writeStarted: () => void = () => {};
+    const writeStartedGate = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    const original = kernel.getStore();
+    kernel.setStore({
+      read: (blockNo) => original.read(blockNo),
+      async write(blockNo, content) {
+        writeStarted();
+        await writeGate;
+        return original.write(blockNo, content);
+      },
+    });
+
+    const first = kernel.getblk(3300);
+    let second: kernel.BufferHeader | undefined;
+    let waiter: Promise<kernel.BufferHeader> | undefined;
+    let taken: kernel.BufferHeader | undefined;
+    let firstBuf: kernel.BufferHeader | undefined;
+
+    try {
+      await writeStartedGate;
+      second = await kernel.getblk(3300);
+      waiter = kernel.getblk(3301);
+      await Promise.resolve();
+      releaseWrite();
+      kernel.setStore(kernel.memoryStore);
+
+      taken = await Promise.race([
+        waiter,
+        new Promise<kernel.BufferHeader>((_, reject) => {
+          setTimeout(() => reject(new Error('waiter timed out')), 200);
+        }),
+      ]);
+      assert.equal(taken.blockNo, 3301);
+      assert.equal(kernel.freeList.count, 0);
+
+      await kernel.brelse(second);
+      firstBuf = await Promise.race([
+        first,
+        new Promise<kernel.BufferHeader>((_, reject) => {
+          setTimeout(() => reject(new Error('first timed out')), 200);
+        }),
+      ]);
+      assert.equal(firstBuf, second);
+    } finally {
+      kernel.setStore(kernel.memoryStore);
+      dirty.isDirty = false;
+      await restore(taken);
+      await restore(firstBuf);
+      await restore(second);
+      await restore(dirty);
+      await restore(clean);
+      for (const buf of held.slice(2)) await restore(buf);
+    }
+  });
+
+  it('遅延書き込み中の旧ブロック取得は Busy 待ちになり、書き戻し後に進む', async () => {
+    const dirty = await takeFree(3400);
+    dirty.data = 'old-block';
+    dirty.isDirty = true;
+    await kernel.brelse(dirty);
+    assert.equal(kernel.freeList.sentinel.nextFree, dirty);
+
+    let releaseWrite: () => void = () => {};
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let writeStarted: () => void = () => {};
+    const writeStartedGate = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    const original = kernel.getStore();
+    kernel.setStore({
+      read: (blockNo) => original.read(blockNo),
+      async write(blockNo, content) {
+        writeStarted();
+        await writeGate;
+        return original.write(blockNo, content);
+      },
+    });
+
+    const reuse = kernel.getblk(3500);
+    let hit: Promise<kernel.BufferHeader> | undefined;
+    let reuseBuf: kernel.BufferHeader | undefined;
+    let hitBuf: kernel.BufferHeader | undefined;
+
+    try {
+      await writeStartedGate;
+      assert.equal(dirty.state, kernel.BufferStatus.Busy);
+      assert.equal(dirty.blockNo, 3400);
+      assert.equal(dirty.prevFree, dirty);
+      assert.equal(hashList(3400).find(3400), dirty);
+
+      hit = kernel.getblk(3400);
+      const early = await Promise.race([
+        hit.then(
+          () => 'resolved',
+          (error) => error,
+        ),
+        new Promise((resolve) => setTimeout(() => resolve('pending'), 50)),
+      ]);
+      assert.equal(early, 'pending');
+      assert.equal(dirty.state, kernel.BufferStatus.Busy);
+
+      kernel.setStore(kernel.memoryStore);
+      releaseWrite();
+
+      reuseBuf = await Promise.race([
+        reuse,
+        new Promise<kernel.BufferHeader>((_, reject) => {
+          setTimeout(() => reject(new Error('reuse timed out')), 200);
+        }),
+      ]);
+      hitBuf = await Promise.race([
+        hit,
+        new Promise<kernel.BufferHeader>((_, reject) => {
+          setTimeout(
+            () => reject(new Error('old block waiter timed out')),
+            200,
+          );
+        }),
+      ]);
+
+      assert.equal(reuseBuf.blockNo, 3500);
+      assert.equal(hitBuf, dirty);
+      assert.equal(hitBuf.blockNo, 3400);
+      assert.equal(hitBuf.data, 'old-block');
+      assert.equal(hitBuf.state, kernel.BufferStatus.Busy);
+      assert.equal(await kernel.read(3400), 'old-block');
+    } finally {
+      kernel.setStore(kernel.memoryStore);
+      dirty.isDirty = false;
+      await restore(hitBuf);
+      await restore(reuseBuf);
+      await restore(dirty);
+    }
+  });
 });
 
 describe('bwrite', { concurrency: false }, () => {

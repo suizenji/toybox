@@ -225,11 +225,15 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
   if (freeBuf.isDirty) {
     assert.ok(freeBuf.data !== void 0);
 
+    freeBuf.state = BufferStatus.Busy;
+
     try {
       await write(freeBuf.blockNo, freeBuf.data);
       freeBuf.isDirty = false;
     } finally {
       freeList.put(freeBuf);
+      freeBuf.state = BufferStatus.Free;
+      sleeper.wakeup();
     }
 
     return getblk(blockNo);
