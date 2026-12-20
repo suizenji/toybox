@@ -1,1 +1,7 @@
-one
+{
+  "mode": 1,
+  "linkCount": 1,
+  "dataBlocks": 10,
+  "dataSize": 3,
+  "createdAt": "Sun Dec 20 2026 13:45:13 GMT+0900 (日本標準時)"
+}
