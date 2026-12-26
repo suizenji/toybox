@@ -24,7 +24,7 @@ function createSleeper(): Sleeper {
   return { sleep, wakeup };
 }
 
-export class SleeperManager {
+export class Timer {
   sleepers: Sleeper[] = [];
 
   sleep<T>(callback: () => T | PromiseLike<T>): Promise<T> {
