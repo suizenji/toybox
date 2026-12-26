@@ -1,5 +1,7 @@
-import { bread } from './buffer-cache';
+import { bread, BufferHeader } from './buffer-cache';
 import assert from 'node:assert/strict';
+
+export const iCache: { [key: number]: BufferHeader } = {};
 
 export type INode = DiskINode & {
   isLocked: boolean;
@@ -17,10 +19,12 @@ export type DiskINode = {
 };
 
 export async function iget(ino: number): Promise<INode> {
-  // TODO: inode cache
-
-  const block = await bread(ino);
-  assert.ok(block.data);
+  const block = await (async () => {
+    if (ino in iCache) return iCache[ino];
+    const _block = await bread(ino);
+    return (iCache[ino] = _block);
+  })();
+  assert.ok(block?.data);
 
   const diskINode = JSON.parse(block.data) as DiskINode;
   const iNode: INode = {
