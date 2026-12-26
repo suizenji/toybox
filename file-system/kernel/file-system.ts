@@ -1,14 +1,7 @@
-import { bread, BufferHeader } from './buffer-cache';
+import { bread } from './buffer-cache';
 import assert from 'node:assert/strict';
-
-export const iCache: { [key: number]: BufferHeader } = {};
-
-export type INode = DiskINode & {
-  isLocked: boolean;
-  isDirty: boolean;
-  refCount: number;
-  iBlock: number;
-};
+import { Timer } from './process';
+import { logger } from './utils/logger';
 
 export type DiskINode = {
   mode: number;
@@ -18,12 +11,36 @@ export type DiskINode = {
   createdAt: Date;
 };
 
+export type INode = DiskINode & {
+  isLocked: boolean;
+  isDirty: boolean;
+  refCount: number;
+  iBlock: number;
+};
+
+const timer = new Timer();
+export const iTimer = timer;
+
+export const iCache: { [key: number]: INode } = {};
+
 export async function iget(ino: number): Promise<INode> {
-  const block = await (async () => {
-    if (ino in iCache) return iCache[ino];
-    const _block = await bread(ino);
-    return (iCache[ino] = _block);
-  })();
+  logger.log(`[iget(ino: ${ino})] called`);
+
+  const cachedINode: INode | undefined = iCache[ino];
+  if (cachedINode) {
+    logger.log(`[iget(ino: ${ino})] cache hit`);
+
+    if (cachedINode.isLocked) {
+      logger.log(`[iget(ino: ${ino})] cachedINode.isLocked. sleep...`);
+      return timer.sleep(() => iget(ino));
+    }
+
+    cachedINode.refCount++;
+
+    return cachedINode;
+  }
+
+  const block = await bread(ino);
   assert.ok(block?.data);
 
   const diskINode = JSON.parse(block.data) as DiskINode;
@@ -31,9 +48,11 @@ export async function iget(ino: number): Promise<INode> {
     ...diskINode,
     isLocked: false,
     isDirty: false,
-    refCount: 0,
+    refCount: 1,
     iBlock: ino,
   };
+
+  iCache[ino] = iNode;
 
   return iNode;
 }

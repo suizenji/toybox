@@ -186,7 +186,8 @@ export const hashLists: HashList[] = Array.from(
 );
 export const h = hashLists;
 
-export const timer = new Timer();
+const timer = new Timer();
+export const bcTimer = timer;
 
 export function getHashList(blockNo: number): HashList | null {
   // 初回取得時はcache miss (blockNo: -1) のためnull
