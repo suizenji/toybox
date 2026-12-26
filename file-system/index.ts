@@ -1,6 +1,8 @@
 import * as kernel from '@/kernel';
 import * as bin from '@/bin';
 
+kernel.logger.setLevel(kernel.LogLevel.All);
+
 function dumpBufferNode(node: kernel.BufferNode) {
   const links = {
     id: node.id,

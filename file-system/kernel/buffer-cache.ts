@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict';
 import { read, write } from './drivers/store';
 import { SleeperManager } from './process';
-import assert from 'node:assert/strict';
+import { logger } from './utils/logger';
 
 export enum BufferStatus {
   Free = 0,
@@ -193,14 +194,18 @@ export function getHashList(blockNo: number): HashList | null {
 }
 
 export async function getblk(blockNo: number): Promise<BufferHeader> {
+  logger.log(`[getblk(${blockNo})] called`);
+
   const hashList = getHashList(blockNo);
   assert.ok(hashList);
   const hashedBuf = hashList.find(blockNo);
 
   if (hashedBuf) {
+    logger.log(`[getblk(${blockNo})] hash hit`);
+
     // freeになるまで待機
     if (hashedBuf.state !== BufferStatus.Free) {
-      // console.log('freeになるまで待機');
+      logger.log(`[getblk(${blockNo})] freeになるまで待機`);
       return sleeper.sleep(() => getblk(blockNo));
     }
 
@@ -214,15 +219,16 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
 
   // 自由リストが空くまで待機
   if (freeList.count < 1) {
-    // console.log('自由リストが空くまで待機');
+    logger.log(`[getblk(${blockNo})] 自由リストが空くまで待機`);
     return sleeper.sleep(() => getblk(blockNo));
   }
 
   const freeBuf = freeList.get();
-  // assert.ok(!!freeBuf);
 
   // 遅延書き込み
   if (freeBuf.isDirty) {
+    logger.log(`[getblk(${blockNo})] isDirty`);
+
     assert.ok(freeBuf.data !== void 0);
 
     freeBuf.state = BufferStatus.Busy;
@@ -252,6 +258,8 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
 }
 
 export async function brelse(buf: BufferHeader) {
+  logger.log(`[brelse(${buf})] called`);
+
   if (buf.isDirty) {
     freeList.put(buf, true);
   } else {
@@ -264,6 +272,7 @@ export async function brelse(buf: BufferHeader) {
 }
 
 export async function bread(blockNo: number): Promise<BufferHeader> {
+  logger.log(`[bread(${blockNo})] called`);
   const block = await getblk(blockNo);
 
   if (block.isValid) {
@@ -282,6 +291,7 @@ export async function bread(blockNo: number): Promise<BufferHeader> {
 }
 
 export async function bwrite(buf: BufferHeader) {
+  logger.log(`[bwrite(${buf})] called`);
   assert.equal(buf.state, BufferStatus.Busy);
   assert.ok(buf.data !== void 0);
 

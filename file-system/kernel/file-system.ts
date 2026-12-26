@@ -17,6 +17,8 @@ export type DiskINode = {
 };
 
 export async function iget(ino: number): Promise<INode> {
+  // TODO: inode cache
+
   const block = await bread(ino);
   assert.ok(block.data);
 
