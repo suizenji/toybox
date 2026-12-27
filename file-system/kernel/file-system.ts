@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { bread, bwrite, brelse, BufferHeader } from './buffer-cache';
 import assert from 'node:assert/strict';
 import { Timer } from './utils/timer';
@@ -17,6 +18,10 @@ export type INode = DiskINode & {
   isDirty: boolean;
   refCount: number;
   iBlock: number;
+};
+
+export type Directory = {
+  [key: string]: number;
 };
 
 const timer = new Timer();
@@ -101,4 +106,34 @@ export async function iput(iNode: INode) {
   }
 
   iNode.isLocked = false;
+}
+
+let CWD = '/';
+let ROOT_INO = 1;
+let C_INO = 1;
+export async function namei(filepath: string): Promise<INode> {
+  const parsed = path.parse(filepath);
+  const isAbs = parsed.root === '/';
+  // TODO: 相対パスのinodeを直接引っこ抜く方法
+  // global変数で保持すると上書きのリスクあるのでは。
+  const currentINo = isAbs ? ROOT_INO : C_INO;
+  const iNode = await iget(currentINo);
+
+  // TODO: 再帰からの脱出
+  // if 最後のinode
+  // iNode.isLocked = true;
+  // return iNode;
+
+  // TODO: 探索の許可(x)がある場合
+  // path名からdirectoryを取得
+  const dBlockNo = iNode.dataBlocks[0];
+  const block = await bread(Number(dBlockNo));
+  const data = String(block.data);
+  await brelse(block);
+  const directory: Directory = JSON.parse(data);
+
+  // TODO: 再帰的に処理して最後のinodeをreturn
+  logger.log(directory);
+
+  return {} as INode;
 }

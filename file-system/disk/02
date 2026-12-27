@@ -1,7 +1,7 @@
 {
   "mode": 1,
   "linkCount": 2,
-  "dataBlocks": 22,
+  "dataBlocks": [22],
   "dataSize": 27,
   "createdAt": "2026-12-27T07:16:34.676Z"
 }
