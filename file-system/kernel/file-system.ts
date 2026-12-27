@@ -1,4 +1,4 @@
-import { bread, bwrite, brelse } from './buffer-cache';
+import { bread, bwrite, brelse, BufferHeader } from './buffer-cache';
 import assert from 'node:assert/strict';
 import { Timer } from './utils/timer';
 import { logger } from './utils/logger';
@@ -12,6 +12,7 @@ export type DiskINode = {
 };
 
 export type INode = DiskINode & {
+  bufferHeader: BufferHeader;
   ino: number;
   isLocked: boolean;
   isDirty: boolean;
@@ -47,6 +48,7 @@ export async function iget(ino: number): Promise<INode> {
   const diskINode = JSON.parse(block.data) as DiskINode;
   const iNode: INode = {
     ...diskINode,
+    bufferHeader: block,
     ino: ino,
     isLocked: false,
     isDirty: false,
@@ -59,7 +61,7 @@ export async function iget(ino: number): Promise<INode> {
   return iNode;
 }
 
-export function iput(iNode: INode) {
+export async function iput(iNode: INode) {
   iNode.isLocked = true;
   iNode.refCount--;
   assert.ok(iNode.refCount >= 0);
@@ -69,16 +71,18 @@ export function iput(iNode: INode) {
       // TODO: ifree
     }
 
+    // TODO: iCacheとbuffer cacheがある。
+    // 変更はiCacheにあるので、buffer cacheを記録しても意味がない。
     if (iNode.isDirty) {
-      // TODO: 書き込み
+      await bwrite(iNode.bufferHeader);
+      iNode.isDirty = false;
     }
 
     delete iCache[iNode.ino];
+    await brelse(iNode.bufferHeader);
 
     return;
   }
-
-  // NOTE: brelse?
 
   iNode.isLocked = false;
 }
