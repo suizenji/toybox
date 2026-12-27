@@ -1,6 +1,6 @@
 import { bread, bwrite, brelse } from './buffer-cache';
 import assert from 'node:assert/strict';
-import { Timer } from './process';
+import { Timer } from './utils/timer';
 import { logger } from './utils/logger';
 
 export type DiskINode = {

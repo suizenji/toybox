@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { read, write } from './drivers/store';
-import { Timer } from './process';
+import { Timer } from './utils/timer';
 import { logger } from './utils/logger';
 
 export enum BufferStatus {
