@@ -12,7 +12,6 @@ export type DiskINode = {
 };
 
 export type INode = DiskINode & {
-  bufferHeader: BufferHeader;
   ino: number;
   isLocked: boolean;
   isDirty: boolean;
@@ -48,7 +47,6 @@ export async function iget(ino: number): Promise<INode> {
   const diskINode = JSON.parse(block.data) as DiskINode;
   const iNode: INode = {
     ...diskINode,
-    bufferHeader: block,
     ino: ino,
     isLocked: false,
     isDirty: false,
@@ -57,29 +55,47 @@ export async function iget(ino: number): Promise<INode> {
   };
 
   iCache[ino] = iNode;
+  await brelse(block);
 
   return iNode;
 }
 
 export async function iput(iNode: INode) {
+  logger.log(`[iput(${iNode.ino})] called`);
   iNode.isLocked = true;
   iNode.refCount--;
   assert.ok(iNode.refCount >= 0);
 
   if (iNode.refCount === 0) {
+    logger.log(`[iput(${iNode.ino})] ファイルオープンなし`);
+
     if (iNode.linkCount === 0) {
+      logger.log(`[iput(${iNode.ino})] ファイル参照なし`);
       // TODO: ifree
     }
 
-    // TODO: iCacheとbuffer cacheがある。
-    // 変更はiCacheにあるので、buffer cacheを記録しても意味がない。
     if (iNode.isDirty) {
-      await bwrite(iNode.bufferHeader);
+      logger.log(`[iput(${iNode.ino})] isDirty`);
+
+      const diskINode: DiskINode = {
+        mode: iNode.mode,
+        linkCount: iNode.linkCount,
+        dataBlocks: iNode.dataBlocks,
+        dataSize: iNode.dataSize,
+        createdAt: iNode.createdAt,
+      };
+      const data = JSON.stringify(diskINode);
+
+      const block = await bread(iNode.iBlock);
+      block.data = data;
+
+      await bwrite(block);
       iNode.isDirty = false;
+
+      await brelse(block);
     }
 
     delete iCache[iNode.ino];
-    await brelse(iNode.bufferHeader);
 
     return;
   }

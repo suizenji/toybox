@@ -259,7 +259,7 @@ export async function getblk(blockNo: number): Promise<BufferHeader> {
 }
 
 export async function brelse(buf: BufferHeader) {
-  logger.log(`[brelse(${buf})] called`);
+  logger.log(`[brelse(${buf.blockNo})] called`);
 
   if (buf.isDirty) {
     freeList.put(buf, true);
